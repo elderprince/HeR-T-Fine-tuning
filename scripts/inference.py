@@ -1,13 +1,12 @@
 import re
+import os
 import json
 import torch
-import numpy as np
-
 from tqdm.auto import tqdm
 from her_t_pytorch_lightning.dataset_loader import CustomImageDataset
-from her_t_pytorch_lightning.utils import read_config
+from her_t_pytorch_lightning.utils import read_config, JSONParseEvaluator
 from transformers import DonutProcessor, VisionEncoderDecoderModel
-from donut import JSONParseEvaluator
+from pathlib import Path
 
 device = "cuda" if torch.cuda.is_available() else "cpu"
 print(device)
@@ -19,6 +18,16 @@ pretrained_processor = kwargs['pretrained_processor']
 pretrained_model = kwargs['pretrained_model']
 output_dir = kwargs['output_dir']
 
+output_file = os.path.join(output_dir, 'output_file.txt')
+filename_file = os.path.join(output_dir, 'filename_file.txt')
+
+if not Path(output_file).is_file():
+    output_f = open(output_file, "x")
+if not Path(filename_file).is_file():
+    file_f = open(filename_file, "x")
+
+print('Empty output files are created.')
+
 dataset = CustomImageDataset(image_path)
 processor = DonutProcessor.from_pretrained(pretrained_processor)
 model = VisionEncoderDecoderModel.from_pretrained(pretrained_model)
@@ -28,9 +37,10 @@ model.to(device)
 
 print('Data and model are loaded.')
 
-output_list, accs, files = [], [], []
+output_list, files, accs = [], [], []
 
 for idx, sample in tqdm(enumerate(dataset), total=len(dataset)):
+    # Load the image
     # Do some execption handling for wierd files
     try:
         # Load the image
@@ -46,9 +56,9 @@ for idx, sample in tqdm(enumerate(dataset), total=len(dataset)):
             raise
                 
     # prepare encoder inputs
-    pixel_values = processor(sample[0].convert("RGB"), 
-                             return_tensors="pt").pixel_values
+    pixel_values = processor(image, return_tensors="pt").pixel_values
     pixel_values = pixel_values.to(device)
+
     # prepare decoder inputs
     task_prompt = "<s_herbarium>"
     decoder_input_ids = processor.tokenizer(task_prompt, 
@@ -82,26 +92,11 @@ for idx, sample in tqdm(enumerate(dataset), total=len(dataset)):
     score = evaluator.cal_acc(seq, ground_truth)
     file = sample[2]
 
-    accs.append(score)
-    output_list.append(seq)
-    files.append(file)
+    # append results to output files
+    with open(output_file, 'a') as output_pre:
+        output_pre.write(str(seq) + '\n')
 
-scores = {"accuracies": accs, "mean_accuracy": np.mean(accs)}
-print(f"Accuracy list length : {len(accs)}")
-print("Mean accuracy: ", np.mean(accs))
-print("Median accuracy:", np.median(accs))
-print("Standard deviation: ", np.std(accs))
-
-with open(output_dir + '/output_file.txt', 'w') as output_pre:
-    for row in output_list:
-        output_pre.write(str(row) + '\n')
-
-with open(output_dir + '/accuracy_file.txt', 'w') as acc_pre:
-    for row in accs:
-        acc_pre.write(str(row) + '\n')
-
-with open(output_dir + '/filename_file.txt', 'w') as file_names:
-    for row in files:
-        file_names.write(str(row) + '\n')
+    with open(filename_file, 'a') as file_names:
+        file_names.write(str(file) + '\n')
 
 print(f"Inference results are saved in {output_dir}")

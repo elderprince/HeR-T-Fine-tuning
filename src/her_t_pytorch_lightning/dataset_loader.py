@@ -4,7 +4,7 @@ import torch
 import random
 import her_t_pytorch_lightning.utils as utils
 
-from PIL import Image
+from PIL import Image, ImageFile
 from typing import Any, List, Tuple
 from datasets import load_dataset
 from torch.utils.data import Dataset
@@ -65,6 +65,7 @@ class DonutDataset(Dataset):
         dataset_name_or_path: str,
         model,
         processor,
+        # data_files: str, 
         max_length: int,
         split: str = "train",
         ignore_id: int = -100,
@@ -82,8 +83,10 @@ class DonutDataset(Dataset):
         self.sort_json_key = sort_json_key
         self.processor = processor
         self.model = model
+        # self.data_files = data_files
 
         self.dataset = load_dataset(dataset_name_or_path, split=self.split)
+        print(self.dataset)
         self.dataset_length = len(self.dataset)
 
         self.gt_token_sequences = []
@@ -182,6 +185,7 @@ class DonutDataset(Dataset):
             labels : masked labels (model doesn't need to predict prompt and pad token)
         """
         sample = self.dataset[idx]
+        # print(sample)
 
         # inputs
         pixel_values = self.processor(sample["image"], random_padding=self.split == "train", 
@@ -223,6 +227,7 @@ class CustomImageDataset(Dataset):
     def __getitem__(self, idx):
         file_name = list(self.gt_dic.keys())[idx]
         img_path = os.path.join(self.data_dir, file_name)
+        ImageFile.LOAD_TRUNCATED_IMAGES=True
         image = Image.open(img_path)
         gt = self.gt_dic[file_name]
         return image, gt, file_name

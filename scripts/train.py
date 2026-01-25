@@ -25,23 +25,14 @@ project_name = kwargs['project_name']
 log_name = kwargs['log_name']
 save_dir = kwargs['save_dir']
 result_dir = kwargs['result_dir']
-
-dataset = dataset_loader.data_loader(image_path)
-print('Data Loading completes.')
+print("Script parameters are loaded.")
 
 processor = DonutProcessor.from_pretrained(pretrained_processor)
 model = VisionEncoderDecoderModel.from_pretrained(pretrained_model)
 print('Processor and Model are loaded.')
 
-processor.image_processor.size = utils.image_size(dataset)
-processor.image_processor.do_align_long_axis = False
-model.config.pad_token_id = processor.tokenizer.pad_token_id
-model.config.decoder_start_token_id = processor.tokenizer.convert_tokens_to_ids(['<s_herbarium>'])[0]
-model.config.hidden_dropout_prob = 0.2
-model.config.attention_probs_dropout_prob = 0.2
-print("Model and processor settings are completed.")
-
-train_dataset = dataset_loader.DonutDataset(image_path, 
+train_dataset = dataset_loader.DonutDataset(image_path,
+                                            # data_files=data_files, 
                                             max_length=max_length,
                                             split="train", 
                                             task_start_token="<s_herbarium>", 
@@ -52,6 +43,7 @@ train_dataset = dataset_loader.DonutDataset(image_path,
                                             processor=processor,
                                             )
 val_dataset = dataset_loader.DonutDataset(image_path, 
+                                          # data_files=data_files, 
                                           max_length=max_length,
                                           split="validation", 
                                           task_start_token="<s_herbarium>", 
@@ -63,6 +55,18 @@ val_dataset = dataset_loader.DonutDataset(image_path,
                                           )
 print("DonutDataset is loaded.")
 
+image_size = utils.image_size(image_path)
+start_token_id = processor.tokenizer.convert_tokens_to_ids(['<s_herbarium>'])[0]
+processor.image_processor.size = image_size
+processor.image_processor.do_align_long_axis = False
+model.config.encoder.image_size = image_size
+model.config.pad_token_id = processor.tokenizer.pad_token_id
+model.config.hidden_dropout_prob = 0.2
+model.config.attention_probs_dropout_prob = 0.2
+model.config.decoder_start_token_id = start_token_id
+model.config.decoder.decoder_start_token_id = start_token_id
+print("Model and processor settings are completed.")
+
 pl_config = {
     'max_epochs': 20, 
     'val_check_interval': 0.25, 
@@ -72,8 +76,8 @@ pl_config = {
     'lr': 2.5e-5,  # or 2e-5
     'weight_decay': 2e-5, 
     'dropout_rate': 0.2, 
-    'train_batch_sizes': 8, 
-    'val_batch_sizes': 8, 
+    'train_batch_sizes': 6, 
+    'val_batch_sizes': 6, 
     'num_nodes': 1, 
     'warmup_steps': 2500, 
     'result_path': '/leonardo_work/IscrC_HeR-T/weiwei/HeR-T-Fine-tuning/result',
@@ -95,7 +99,6 @@ trainer = pl.Trainer(
     accelerator='cuda',
     strategy='ddp',
     devices=4,
-    # strategy="xla_debug",
     max_epochs=pl_config['max_epochs'],
     val_check_interval=pl_config['val_check_interval'],
     check_val_every_n_epoch=pl_config['check_val_every_n_epoch'],
@@ -103,9 +106,8 @@ trainer = pl.Trainer(
     precision='bf16-mixed', # we'll use mixed precision
     num_sanity_val_steps=0,
     logger=wandb_logger,
-    callbacks=[pushToHub, early_stop_callback]
+    callbacks=[pushToHub, early_stop_callback], 
     )
-    
 
 print("Training starts.")
 trainer.fit(model_lightning)

@@ -45,6 +45,8 @@ The images are in JPEG format, while the metadata (derived from a manual transcr
 
 This dataset can also be openly accessed on Global Biodiversity Information Facility (GBIF) ([LINK](https://www.gbif.org/dataset/1e98cc26-065e-40ca-9c57-20fa0a2f4981)).
 
+In the folder *Data*, the JSONL file containing all processed ground truths have been published. With the 'img_url' of each JSON line, the digitized specimen in JACQ database can be accessed. The corresponding specimen images can be downloaded in the webpage. 
+
 ## 🏆 Results
 Below are some examples of the model's predictions on the herbarium specimen labels:
 
@@ -68,7 +70,8 @@ Below are some examples of the model's predictions on the herbarium specimen lab
 
 #### Best case sample 2
 ![Best case 2](samples/image-1.png)
-- **Ground Truth**: "Nome_verbatim": "Cota tinctoria (L.) J. Gay"
+- **Ground Truth**: 
+"Nome_verbatim": "Cota tinctoria (L.) J. Gay"
 "Locality": "Lungo la via del Sasso, poco prima di giungere al Santuario (Santa Brigida, Firenze), margine di bosco meso-xerofilo"
 "Elevation": "550"
 "Day": "4"
@@ -119,7 +122,7 @@ Below are some examples of the model's predictions on the herbarium specimen lab
 "Month": ""
 "Year": "1830"
 - **TED accuracy score**: 0.204
-- **Reason**: More than one specimen in an image
+- **Reason**: Too many labels for one specimen
 
 #### Worst case sample 3
 ![Worst case 3](samples/image-6.png)

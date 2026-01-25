@@ -15,7 +15,7 @@ dynamic = ["dependencies"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
-exclude = ["scripts", "tests", "shell", "experiments"]
+exclude = ["scripts", "tests", "shell", "experiments", "samples"]
 
 [tool.setuptools.dynamic]
 dependencies = { file = ["requirements.txt"] }

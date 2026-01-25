@@ -171,7 +171,9 @@ cython_debug/
 .pypirc
 
 # Data folder
-data/
+data/bologna/
+data/mix/
+data/pisa/
 
 # Base model folder
 model/
@@ -181,3 +183,6 @@ outputs/
 result/
 checkpoint/
 wandb/
+notebook/
+scripts/dataCollect.py
+shell/

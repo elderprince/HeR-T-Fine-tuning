@@ -1,8 +1,8 @@
-image_path: /leonardo_work/IscrC_HeR-T/weiwei/HeR-T-Fine-tuning/data/img_test
+image_path: YOUR_OWNN_TEST_IMAGE_PATH
 max_length: 768
-pretrained_model: /leonardo_work/IscrC_HeR-T/weiwei/HeR-T-Fine-tuning/model/donut-base
-pretrained_processor: /leonardo_work/IscrC_HeR-T/weiwei/HeR-T-Fine-tuning/model/donut-base
-project_name: fine-tuning-test
-log_name: 20250306-test
-save_dir: /leonardo_work/IscrC_HeR-T/weiwei/HeR-T-Fine-tuning/checkpoint
-result_dir: /leonardo_work/IscrC_HeR-T/weiwei/HeR-T-Fine-tuning/result
+pretrained_model: naver-clova-ix/donut-base
+pretrained_processor: naver-clova-ix/donut-base
+project_name: YOUR_DEFINED_PROJECT_NAME
+log_name: YOUR_DEFINED_LOG_NAME
+save_dir: YOUR_OWN_DIR_TO_SAVE_MODEL_CHECKPOINT
+result_dir: YOUR_OWN_DIR_TO_SAVE_FINAL_MODEL

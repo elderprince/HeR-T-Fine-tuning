@@ -5,8 +5,12 @@ import torch
 import random
 
 from zss import Node
+from PIL import Image
+from hashlib import sha1
 from nltk import edit_distance
 import pytorch_lightning as pl
+from pytorch_lightning.utilities import rank_zero_only
+from transformers import VisionEncoderDecoderModel, DonutProcessor
 from typing import Any, Dict, List, Union
 
 class JSONParseEvaluator:
@@ -209,43 +213,179 @@ class PushToHubCallback(pl.Callback):
         super().__init__()
         self.save_dir = save_dir
         self.result_dir = result_dir
+    
+    # @rank_zero_only
+    def _save_model(self, pl_module, dir_path, epoch=None):
+        """
+        Handles actual saving (executed only on global rank 0).
+        """
+        if epoch is not None:
+            print("\n" + f"Saving model checkpoint at epoch {epoch} → {dir_path}")
+        else:
+            print("\n" + f"Saving final model → {dir_path}")
+
+        pl_module.processor.save_pretrained(os.path.join(dir_path, 'processor'), 
+                                            push_to_hub=False)
+        pl_module.model.save_pretrained(os.path.join(dir_path, 'model'), 
+                                        push_to_hub=False)
+        torch.save(pl_module.model.state_dict(), 
+                   os.path.join(dir_path, 'model-states.pth'))
+        print("\n" + f"Model saved successfully.")
+
 
     def on_train_epoch_end(self, trainer, pl_module):
-        save_dir = self.save_dir
-        print(f"Saving model to the local, epoch {trainer.current_epoch}")
-        pl_module.processor.save_pretrained(os.path.join(save_dir, 
-                                                         'processor-epoch-{}'.format(trainer.current_epoch)), 
-                                            push_to_hub = False)
-        pl_module.model.save_pretrained(os.path.join(save_dir, 
-                                                     'model-epoch-{}'.format(trainer.current_epoch)), 
-                                            push_to_hub = False)
-        torch.save(pl_module.model.state_dict(), 
-                   os.path.join(save_dir, 
-                                'model-states-epoch-{}.pth'.format(trainer.current_epoch)))
+        """
+        Save checkpoint periodically during training.
+        """
+        if trainer.is_global_zero:
+            epoch_dir = os.path.join(self.save_dir, f'epoch-{trainer.current_epoch}')
+            self._save_model(pl_module, epoch_dir, trainer.current_epoch)
+            trainer.strategy.barrier()  # ensure all ranks sync before continuing
+        else:
+            print("\n" + f"[Rank {trainer.global_rank}] Skipping model save at epoch end.")    
+            trainer.strategy.barrier()
+
     def on_train_end(self, trainer, pl_module):
-        result_dir = self.result_dir
-        print(f"Saving model to the local after training")
-        pl_module.processor.save_pretrained(os.path.join(result_dir, 
-                                                         'processor'), push_to_hub = False)
-        pl_module.model.save_pretrained(os.path.join(result_dir, 
-                                                     'model'), push_to_hub = False)
-        torch.save(pl_module.model.state_dict(), os.path.join(result_dir, 
-                                                              'model-states.pth'))
+        """
+        Save final model to result_dir at end of training.
+        """
+        if trainer.is_global_zero:
+            print("\n" + "[Rank 0] Saving final model at training end...")
+            self._save_model(pl_module, self.result_dir)
+            trainer.strategy.barrier()
+        else:
+            print("\n" + f"[Rank {trainer.global_rank}] Skipping final model save.")    
+            trainer.strategy.barrier()
 
-def random_example(dataset): 
-    # Create a random seed to select a sample
-    random_num = random.randint(0, len(dataset['train']))
+class DebugSaveAndCompareCallback(pl.Callback):
+    """
+    Debug callback to verify model saving correctness in HPC/DDP settings.
+    - Saves model to disk
+    - Reloads it
+    - Compares key weights
+    - Runs sample generation before vs. after save
+    """
+
+    def __init__(self, result_dir, sample_batch=None, num_samples=3, compare_keys=None):
+        super().__init__()
+        self.result_dir = result_dir
+        self.sample_batch = sample_batch
+        self.num_samples = num_samples
+        self.compare_keys = compare_keys or [
+            "encoder.encoder.layers.0.self_attn.q_proj.weight",
+            "decoder.decoder.embed_tokens.weight",
+        ]
+
+    def _checksum(self, tensor):
+        return sha1(tensor.cpu().numpy().tobytes()).hexdigest()[:12]
+
+    def _summarize_state_dict(self, state_dict, keys):
+        return {k: self._checksum(v) for k, v in state_dict.items() if k in keys}
+
+    def _safe_generate(self, processor, model, sample_batch, num_samples=3):
+        model.eval()
+        results = []
+        for i in range(min(num_samples, len(sample_batch))):
+            inputs = processor(sample_batch[i]["image"].convert("RGB"), return_tensors="pt").pixel_values.to(model.device)
+            task_prompt = "<s_herbarium>"
+            decoder_input_ids = processor.tokenizer(task_prompt, 
+                                                    add_special_tokens=False, 
+                                                    return_tensors="pt").input_ids
+            decoder_input_ids = decoder_input_ids.to(model.device)
+            with torch.no_grad():
+                output = model.generate(
+                    inputs,
+                    decoder_input_ids=decoder_input_ids,
+                    max_length=model.decoder.config.max_position_embeddings,
+                    early_stopping=True,
+                    pad_token_id=processor.tokenizer.pad_token_id,
+                    eos_token_id=processor.tokenizer.eos_token_id,
+                    use_cache=True,
+                    num_beams=1,
+                    bad_words_ids=[[processor.tokenizer.unk_token_id]],
+                    return_dict_in_generate=True,
+                    )
+            seq = processor.batch_decode(output.sequences)[0]
+            seq = seq.replace(processor.tokenizer.eos_token, 
+                              "").replace(processor.tokenizer.pad_token, "")
+            results.append(seq)
+        return results
+
+    def _run_debug(self, trainer, pl_module):
+        """Main debug logic — executed safely at fit end."""
+        print("=== Debug Callback: START ===")
+        os.makedirs(self.result_dir, exist_ok=True)
+
+        # 1️⃣ Capture before-save checksum
+        before_ckpt = self._summarize_state_dict(pl_module.model.state_dict(), self.compare_keys)
+        print("Before-save checksums:", before_ckpt)
+
+        # 2️⃣ Run small before-save generation
+        if self.sample_batch:
+            print("\n🧠 Generating before save:")
+            before_texts = self._safe_generate(pl_module.processor, pl_module.model, self.sample_batch, self.num_samples)
+            for i, t in enumerate(before_texts):
+                print(f"[Before {i}] {t[:200]}")
+
+        # 3️⃣ Save model + processor
+        model_dir = os.path.join(self.result_dir, "debug_model")
+        processor_dir = os.path.join(self.result_dir, "debug_processor")
+
+        pl_module.model.save_pretrained(model_dir)
+        pl_module.processor.save_pretrained(processor_dir)
+        torch.save(pl_module.model.state_dict(), os.path.join(self.result_dir, "debug_state.pth"))
+        print(f"\n✅ Saved model to {model_dir}")
+
+        # 4️⃣ Reload model
+        model2 = VisionEncoderDecoderModel.from_pretrained(model_dir).to(pl_module.model.device)
+        processor2 = DonutProcessor.from_pretrained(processor_dir)
+        print("Reloaded model successfully.")
+
+        # 5️⃣ Capture after-load checksum
+        after_ckpt = self._summarize_state_dict(model2.state_dict(), self.compare_keys)
+        print("After-load checksums:", after_ckpt)
+
+        # 6️⃣ Compare checksum differences
+        print("\n🔍 Checksum diff:")
+        for k in self.compare_keys:
+            b, a = before_ckpt.get(k), after_ckpt.get(k)
+            status = "MATCH" if b == a else "MISMATCH ❌"
+            print(f"{k:<60} {status} ({b} → {a})")
+
+        # 7️⃣ Generate again using reloaded model
+        if self.sample_batch:
+            print("\n🧠 Generating after reload:")
+            after_texts = self._safe_generate(processor2, model2, self.sample_batch, self.num_samples)
+            for i, t in enumerate(after_texts):
+                print(f"[After {i}] {t[:200]}")
+
+        print("=== Debug Callback: END ===")
+
+    def on_train_epoch_end(self, trainer, pl_module):
+        """Safe hook: runs before teardown, on rank 0 only."""
+        if not trainer.is_global_zero:
+            return
+        try:
+            self._run_debug(trainer, pl_module)
+        except Exception as e:
+            import traceback
+            print("DEBUG CALLBACK ERROR:", e)
+            traceback.print_exc()
+
+def random_example(image_path): 
+    dir = os.path.join(image_path, "train")
+    image_num = len(os.listdir(dir)) - 1  # exclude metadata.jsonl
     
-    # Extract the sample and its ground truth
-    sample = dataset['train'][random_num]
-    image = sample['image']
-    ground_truth = sample['ground_truth']
+    # Create a random seed to select a sample
+    random_num = random.randint(0, image_num)
+    img_name = os.listdir(dir)[random_num]
+    img = os.path.join(dir, img_name)
+    
+    return img
 
-    return image, ground_truth
-
-def image_size(dataset):
-    img, gt = random_example(dataset)
-    img_size = img.size
+def image_size(image_path):
+    img = random_example(image_path)
+    img_size = Image.open(img).size
     
     return img_size
 
